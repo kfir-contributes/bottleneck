@@ -269,3 +269,15 @@ def test_move_rank_empty_windows():
     actual = bn.move_rank(a, window, min_count=2)
     assert np.isnan(actual[:-2]).all()
     assert_equal(actual[-2:], [0, -1])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_move_rank_only_first_output_qualifies(dtype):
+    # The first new item after rebuilding a block ties with the oldest
+    # item still in range. The final item is exactly one window later.
+    window = 512
+    a = np.full(3 * window + 1, np.nan, dtype=dtype)
+    a[[window + 1, 2 * window, 3 * window]] = [4, 4, 1]
+    expected = np.full_like(a, np.nan)
+    expected[2 * window] = 0
+    assert_equal(bn.move_rank(a, window, min_count=2), expected)
