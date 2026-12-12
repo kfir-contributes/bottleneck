@@ -745,6 +745,23 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
                     ranks[i] = 0;
                 }
             }
+            /* Before sorting, indices are in arrival order. A valid output
+             * needs min_count observations spanning less than one window.
+             * Stop at the last such group, ignoring the replayed prefix. */
+            if (n < size) {
+                i = n;
+                while (i >= min_count &&
+                       items[i - 1].index - items[i - min_count].index >= window) {
+                    i--;
+                }
+                if (i < min_count || items[i - 1].index < skip) {
+                    for (i = skip; i < size; i++) {
+                        YI(DTYPE1) = BN_NAN;
+                    }
+                    continue;
+                }
+            }
+
             qsort(items, n, sizeof(*items), rank_compare_DTYPE0);
             for (i = 0; i < n; i++) {
                 if (i == 0 || items[i].value != items[i - 1].value) {
