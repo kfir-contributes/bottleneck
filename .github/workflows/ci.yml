@@ -26,14 +26,17 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: false
-      - name: Check the upstream source and build it
+      - name: Build both C extensions with the same compiler and Python
         run: |
-          git diff --exit-code e369acbfaeb3bf4c84864a8613f7b1271fb39b74 HEAD -- bottleneck asv_bench pyproject.toml setup.py
+          git diff --exit-code e369acbfaeb3bf4c84864a8613f7b1271fb39b74 HEAD -- pyproject.toml setup.py uv.lock
+          mkdir "$RUNNER_TEMP/upstream"
+          git archive e369acbfaeb3bf4c84864a8613f7b1271fb39b74 | tar -x -C "$RUNNER_TEMP/upstream"
           uv sync --frozen --no-editable --group test
           uv pip install pandas==3.1.2
-      - name: Measure window size, ties, sorted values and missing values
-        run: .venv/bin/python -I -B .github/rank_profile.py
-      - name: Run all tests on the parent
+          uv pip install --target "$RUNNER_TEMP/before" --no-deps "$RUNNER_TEMP/upstream"
+      - name: Compare parent, candidate and pandas on the same arrays
+        run: .venv/bin/python -I -B .github/rank_profile.py "$RUNNER_TEMP/before"
+      - name: Test the installed candidate
         run: |
           cd "$RUNNER_TEMP"
-          "$GITHUB_WORKSPACE/.venv/bin/python" -I -B -m pytest --pyargs bottleneck -q -W error
+          "$GITHUB_WORKSPACE/.venv/bin/python" -I -B -m pytest --pyargs bottleneck -q -W error -rx

@@ -87,3 +87,14 @@ class Time2DMove:
 
     def time_move_rank(self, dtype, shape, order, axis, window):
         bn.move_rank(self.arr, window, axis=axis)
+
+
+class TimeMoveRankWindow:
+    params = [["float64", "int64"], [32, 512, 4096]]
+    param_names = ["dtype", "window"]
+
+    def setup(self, dtype, window):
+        self.arr = get_cached_rand_array((32768,), dtype, "C")
+
+    def time_move_rank(self, dtype, window):
+        bn.move_rank(self.arr, window)

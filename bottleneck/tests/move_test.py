@@ -239,3 +239,33 @@ def test_move_mean_window_1():
         "unchanged, but got differences. This is issue #437."
     )
     assert_equal(b, a, err_msg)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int32, np.int64])
+@pytest.mark.parametrize("min_count", [1, None])
+def test_move_rank_large_window(dtype, min_count):
+    """Exercise ties, strided input and several block boundaries (issue #466)."""
+    window = 1025
+    rng = np.random.default_rng(466)
+    a = rng.integers(-10, 11, size=(4 * window + 3, 2)).astype(dtype)[::-1]
+    if np.issubdtype(dtype, np.floating):
+        a[::7, 0] = np.nan
+        a[::17, 0] = np.inf
+        a[::31, 0] = -np.inf
+        a[::3, 1] = -0.0
+    elif dtype == np.int64:
+        # Adjacent integers must remain distinct even above float64 precision.
+        a[:, 0] += 2**54
+    actual = bn.move_rank(a, window, min_count=min_count, axis=0)
+    expected = bn.slow.move_rank(a, window, min_count=min_count, axis=0)
+    assert actual.dtype == expected.dtype
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-7)
+
+
+def test_move_rank_empty_windows():
+    window = 1024
+    a = np.full(4 * window, np.nan)
+    a[-3:] = [2, 2, 1]
+    actual = bn.move_rank(a, window, min_count=2)
+    assert np.isnan(actual[:-2]).all()
+    assert_equal(actual[-2:], [0, -1])
