@@ -1,7 +1,10 @@
 // Copyright 2010-2019 Keith Goodman
 // Copyright 2019 Bottleneck Developers
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "bottleneck.h"
+#include <numpy/npy_math.h>
 #include "iterators.h"
 #include "move_median/move_median.h"
 
@@ -638,6 +641,144 @@ MOVE_MAIN(move_median, 0)
 
 /* move_rank-------------------------------------------------------------- */
 
+/* Fenwick tree of frequencies in the current window. Rank zero denotes a
+ * missing value. The remaining ranks are one-based and ties share a rank. */
+static inline void
+rank_add(npy_intp *tree, npy_intp size, npy_intp rank, int delta)
+{
+    while (rank <= size) {
+        tree[rank] += delta;
+        rank += rank & -rank;
+    }
+}
+
+static inline npy_intp
+rank_prefix(const npy_intp *tree, npy_intp rank)
+{
+    npy_intp sum = 0;
+    while (rank > 0) {
+        sum += tree[rank];
+        rank -= rank & -rank;
+    }
+    return sum;
+}
+
+/* dtype = [['float64', 'float64'], ['float32', 'float32'], ['int64', 'float64'], ['int32', 'float64']] */
+typedef struct {
+    npy_DTYPE0 value;
+    npy_intp index;
+} rank_item_DTYPE0;
+
+static int
+rank_compare_DTYPE0(const void *left, const void *right)
+{
+    npy_DTYPE0 a = ((const rank_item_DTYPE0 *)left)->value;
+    npy_DTYPE0 b = ((const rank_item_DTYPE0 *)right)->value;
+    return (a > b) - (a < b);
+}
+
+/* The tree holds earlier, non-missing values in this window. The sum of
+ * the strict and inclusive prefix counts is twice the zero-based average
+ * rank of the new observation, including ties. */
+static inline npy_DTYPE1
+rank_score_DTYPE0(const npy_intp *tree, npy_intp rank, npy_intp count,
+                  int min_count, double scale)
+{
+    npy_intp twice;
+    npy_DTYPE1 r;
+    if (!rank || count + 1 < min_count) return BN_NAN;
+    if (count == 0) return 0;
+    twice = rank_prefix(tree, rank - 1) + rank_prefix(tree, rank);
+
+    /* Match the scan's rounding, including its reciprocal for integers
+     * once the first complete window has passed. */
+    if (scale) {
+        r = scale * twice;
+    } else {
+        r = 0.5 * twice;
+        r = r / (double)count;
+    }
+    return 2.0 * (r - 0.5);
+}
+
+/* Sort overlapping blocks rather than the entire axis. Each block after
+ * the first starts with the window - 1 preceding elements, so rebuilding
+ * the tree costs O(window log window) per window + 1 new outputs. */
+static int
+rank_blocks_DTYPE0(iter2 it, int window, int min_count)
+{
+    rank_item_DTYPE0 *items;
+    npy_intp *ranks, *tree;
+    size_t capacity = 2 * (size_t)window;
+    size_t stride = sizeof(*items) + 2 * sizeof(*ranks);
+    double scale = PyTypeNum_ISINTEGER(NPY_DTYPE0) ? 0.5 / (window - 1) : 0;
+
+    /* Keep the scan for short runs and if scratch space is unavailable. */
+    if (LENGTH - min_count < 128) return 0;
+    if (capacity > (size_t)LENGTH) capacity = LENGTH;
+    if (capacity > (SIZE_MAX - sizeof(*tree)) / stride) return 0;
+    /* One allocation per call. The index field in each item ensures the
+     * ranks and the tree that follow are aligned for npy_intp. */
+    items = malloc(capacity * stride + sizeof(*tree));
+    if (items == NULL) return 0;
+    ranks = (npy_intp *)(items + capacity);
+    tree = ranks + capacity;
+
+    BN_BEGIN_ALLOW_THREADS
+    WHILE {
+        WHILE0 {
+            YI(DTYPE1) = BN_NAN;
+        }
+        while (INDEX < LENGTH) {
+            npy_intp start = INDEX < window ? 0 : INDEX - window + 1;
+            npy_intp skip = INDEX - start;
+            npy_intp size = LENGTH - start;
+            npy_intp i, n = 0, distinct = 0, count = 0;
+            if (size > (npy_intp)capacity) size = capacity;
+
+            for (i = 0; i < size; i++) {
+                npy_DTYPE0 value = AX(DTYPE0, start + i);
+                if (!npy_isnan((double)value)) {
+                    items[n].value = value;
+                    items[n++].index = i;
+                } else {
+                    ranks[i] = 0;
+                }
+            }
+            qsort(items, n, sizeof(*items), rank_compare_DTYPE0);
+            for (i = 0; i < n; i++) {
+                if (i == 0 || items[i].value != items[i - 1].value) {
+                    distinct++;
+                }
+                ranks[items[i].index] = distinct;
+            }
+
+            memset(tree, 0, (distinct + 1) * sizeof(*tree));
+            for (i = 0; i < size; i++) {
+                npy_intp rank = ranks[i];
+                if (i >= window && ranks[i - window]) {
+                    rank_add(tree, distinct, ranks[i - window], -1);
+                    count--;
+                }
+                if (i >= skip) {
+                    npy_DTYPE1 r = rank_score_DTYPE0(
+                        tree, rank, count, min_count, INDEX >= window ? scale : 0);
+                    YI(DTYPE1) = r;
+                }
+                if (rank) {
+                    rank_add(tree, distinct, rank, 1);
+                    count++;
+                }
+            }
+        }
+        NEXT2
+    }
+    BN_END_ALLOW_THREADS
+    free(items);
+    return 1;
+}
+/* dtype end */
+
 #define MOVE_RANK(dtype0, dtype1, limit) \
     Py_ssize_t j; \
     npy_##dtype0 ai, aj; \
@@ -675,6 +816,7 @@ MOVE_MAIN(move_median, 0)
 /* dtype = [['float64', 'float64'], ['float32', 'float32']] */
 MOVE(move_rank, DTYPE0) {
     INIT(NPY_DTYPE1)
+    if (window >= 512 && rank_blocks_DTYPE0(it, window, min_count)) return y;
     BN_BEGIN_ALLOW_THREADS
     WHILE {
         WHILE0 {
@@ -701,6 +843,7 @@ MOVE(move_rank, DTYPE0) {
     npy_DTYPE0 ai, aj;
     npy_DTYPE1 g, e, r, window_inv = 0.5 * 1.0 / (window - 1);
     INIT(NPY_DTYPE1)
+    if (window >= 512 && rank_blocks_DTYPE0(it, window, min_count)) return y;
     BN_BEGIN_ALLOW_THREADS
     WHILE {
         WHILE0 {
@@ -1460,8 +1603,8 @@ window width of 3 (and with no ties), the possible output values are
 
 Ties are broken by averaging the rankings. See the examples below.
 
-The runtime depends almost linearly on `window`. The more NaNs there are
-in the input array, the shorter the runtime.
+For large windows, the accelerated implementation ranks overlapping blocks
+using temporary storage proportional to the window size.
 
 Parameters
 ----------
