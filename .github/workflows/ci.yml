@@ -34,9 +34,62 @@ jobs:
           uv sync --frozen --no-editable --group test
           uv pip install pandas==3.1.2
           uv pip install --target "$RUNNER_TEMP/before" --no-deps "$RUNNER_TEMP/upstream"
+      - name: Check all expiry, entry, tie and missing patterns
+        run: .venv/bin/python -I -B .github/rank_windows.py
+      - name: Exercise all six ASV cases
+        run: |
+          cd asv_bench
+          ../.venv/bin/python -B - <<'PY'
+          from itertools import product
+          from benchmarks.move import TimeMoveRankWindow
+          case = TimeMoveRankWindow()
+          for args in product(*case.params):
+              case.setup(*args)
+              case.time_move_rank(*args)
+              print('Executed ASV', args)
+          PY
       - name: Compare parent, candidate and pandas on the same arrays
         run: .venv/bin/python -I -B .github/rank_profile.py "$RUNNER_TEMP/before"
       - name: Test the installed candidate
         run: |
           cd "$RUNNER_TEMP"
           "$GITHUB_WORKSPACE/.venv/bin/python" -I -B -m pytest --pyargs bottleneck -q -W error -rx
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      UV_CONCURRENT_INSTALLS: "2"
+      UV_CONCURRENT_BUILDS: "1"
+      UV_CONCURRENT_DOWNLOADS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Build the candidate with address and undefined behavior checks
+        env:
+          CFLAGS: "-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+          LDFLAGS: "-fsanitize=address,undefined"
+        run: |
+          uv sync --frozen --no-editable --no-cache --group test
+          extension=$(find .venv -name 'move.*.so' -print -quit)
+          ldd "$extension" | grep libasan
+          ldd "$extension" | grep libubsan
+      - name: Test native rank arithmetic and array boundaries
+        env:
+          ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1"
+          UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
+        run: |
+          cd "$RUNNER_TEMP"
+          py="$GITHUB_WORKSPACE/.venv/bin/python"
+          asan=$(gcc -print-file-name=libasan.so)
+          LD_PRELOAD="$asan" "$py" -I -B "$GITHUB_WORKSPACE/.github/rank_windows.py"
+          LD_PRELOAD="$asan" "$py" -I -B -m pytest --pyargs bottleneck.tests.move_test -k rank -q -W error

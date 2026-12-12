@@ -76,6 +76,19 @@ def differential(before):
     print("Exactly matched the parent on", cases, "arrays and", cells, "outputs")
 
 
+def default_minimum(before):
+    print("default n window before_ms after_ms speedup")
+    data = np.random.default_rng(466).random(32768)
+    for width in (32, 512, 1024, 4096, 16384, 32768):
+        previous = partial(before, data, width)
+        candidate = partial(bn.move_rank, data, width)
+        np.testing.assert_array_equal(previous(), candidate(), strict=True)
+        old, new = measure(previous, candidate)
+        print(
+            "default", data.size, width, f"{old:.4f}", f"{new:.4f}", f"{old / new:.2f}x"
+        )
+
+
 def main():
     before = load_rank(sys.argv[1])
     print(
@@ -83,6 +96,7 @@ def main():
     )
     print("Candidate", sys.modules["bottleneck.move"].__file__)
     differential(before)
+    default_minimum(before)
     print("input n window before_ms after_ms pandas_ms speedup")
     for label, data in inputs(32768):
         for width in (32, 128, 256, 512, 1024, 4096):

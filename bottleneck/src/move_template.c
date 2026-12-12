@@ -1,7 +1,10 @@
 // Copyright 2010-2019 Keith Goodman
 // Copyright 2019 Bottleneck Developers
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "bottleneck.h"
+#include <numpy/npy_math.h>
 #include "iterators.h"
 #include "move_median/move_median.h"
 
@@ -674,6 +677,30 @@ rank_compare_DTYPE0(const void *left, const void *right)
     return (a > b) - (a < b);
 }
 
+/* The tree holds earlier, non-missing values in this window. The sum of
+ * the strict and inclusive prefix counts is twice the zero-based average
+ * rank of the new observation, including ties. */
+static inline npy_DTYPE1
+rank_score_DTYPE0(const npy_intp *tree, npy_intp rank, npy_intp count,
+                  int min_count, double scale)
+{
+    npy_intp twice;
+    npy_DTYPE1 r;
+    if (!rank || count + 1 < min_count) return BN_NAN;
+    if (count == 0) return 0;
+    twice = rank_prefix(tree, rank - 1) + rank_prefix(tree, rank);
+
+    /* Match the scan's rounding, including its reciprocal for integers
+     * once the first complete window has passed. */
+    if (scale) {
+        r = scale * twice;
+    } else {
+        r = 0.5 * twice;
+        r = r / (double)count;
+    }
+    return 2.0 * (r - 0.5);
+}
+
 /* Sort overlapping blocks rather than the entire axis. Each block after
  * the first starts with the window - 1 preceding elements, so rebuilding
  * the tree costs O(window log window) per window + 1 new outputs. */
@@ -684,12 +711,14 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
     npy_intp *ranks, *tree;
     size_t capacity = 2 * (size_t)window;
     size_t stride = sizeof(*items) + 2 * sizeof(*ranks);
-    double window_inv = 0.5 / (window - 1);
+    double scale = PyTypeNum_ISINTEGER(NPY_DTYPE0) ? 0.5 / (window - 1) : 0;
 
     /* Keep the scan for short runs and if scratch space is unavailable. */
     if (LENGTH - min_count < 128) return 0;
     if (capacity > (size_t)LENGTH) capacity = LENGTH;
     if (capacity > (SIZE_MAX - sizeof(*tree)) / stride) return 0;
+    /* One allocation per call. The index field in each item ensures the
+     * ranks and the tree that follow are aligned for npy_intp. */
     items = malloc(capacity * stride + sizeof(*tree));
     if (items == NULL) return 0;
     ranks = (npy_intp *)(items + capacity);
@@ -709,7 +738,7 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
 
             for (i = 0; i < size; i++) {
                 npy_DTYPE0 value = AX(DTYPE0, start + i);
-                if (!Py_IS_NAN((double)value)) {
+                if (!npy_isnan((double)value)) {
                     items[n].value = value;
                     items[n++].index = i;
                 } else {
@@ -732,24 +761,8 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
                     count--;
                 }
                 if (i >= skip) {
-                    npy_DTYPE1 r;
-                    if (!rank || count + 1 < min_count) {
-                        r = BN_NAN;
-                    } else if (count == 0) {
-                        r = 0;
-                    } else {
-                        /* Before insertion, #less + #less_or_equal gives
-                         * twice the zero-based average rank among ties. */
-                        npy_intp twice = rank_prefix(tree, rank - 1)
-                                       + rank_prefix(tree, rank);
-                        if (PyTypeNum_ISINTEGER(NPY_DTYPE0) && INDEX >= window) {
-                            r = window_inv * twice;
-                        } else {
-                            r = 0.5 * twice;
-                            r = r / count;
-                        }
-                        r = 2.0 * (r - 0.5);
-                    }
+                    npy_DTYPE1 r = rank_score_DTYPE0(
+                        tree, rank, count, min_count, INDEX >= window ? scale : 0);
                     YI(DTYPE1) = r;
                 }
                 if (rank) {
