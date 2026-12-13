@@ -642,6 +642,9 @@ MOVE_MAIN(move_median, 0)
 
 /* move_rank-------------------------------------------------------------- */
 
+/* Bound the work of scanning even when values are already sorted. */
+#define RANK_SPARSE_LIMIT 32
+
 /* Fenwick tree of frequencies in the current window. Rank zero denotes a
  * missing value. The remaining ranks are one-based and ties share a rank. */
 static inline void
@@ -709,6 +712,24 @@ rank_score_DTYPE0(const npy_intp *tree, npy_intp rank, npy_intp count,
     return rank_normalize_DTYPE0(twice, count);
 }
 
+/* The last min_count items ending here are known to fit. Extend to the
+ * oldest item still in the window, then count only non-missing values. */
+static inline npy_DTYPE1
+rank_at_DTYPE0(const rank_item_DTYPE0 *items, npy_intp end, int window, int min_count)
+{
+    npy_intp i, first = end + 1 - min_count;
+    npy_int64 twice = 0;
+    npy_DTYPE0 value = items[end].value;
+    while (first && items[end].index - items[first - 1].index < window) {
+        first--;
+    }
+    if (first == end) return 0;
+    for (i = first; i < end; i++) {
+        twice += (items[i].value < value) + (items[i].value <= value);
+    }
+    return rank_normalize_DTYPE0(twice, end - first);
+}
+
 /* Sort overlapping blocks rather than the entire axis. Each block after
  * the first starts with the window - 1 preceding elements, so rebuilding
  * the tree costs O(window log window) per window + 1 new outputs. */
@@ -753,18 +774,24 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
                     ranks[i] = 0;
                 }
             }
-            /* Before sorting, indices are in arrival order. A valid output
-             * needs min_count observations spanning less than one window.
-             * Stop at the last such group, ignoring the replayed prefix. */
+            /* Before sorting, the nearest min_count observations must fit
+             * in one window. Save qualifying ends in reverse order in the
+             * idle tree buffer until sorting becomes worthwhile. */
             if (n < size) {
-                i = n;
-                while (i >= min_count &&
-                       items[i - 1].index - items[i - min_count].index >= window) {
-                    i--;
+                npy_intp *ends = tree, found = 0;
+                for (i = n; i >= min_count && items[i - 1].index >= skip; i--) {
+                    if (items[i - 1].index - items[i - min_count].index < window) {
+                        ends[found++] = i - 1;
+                        if (found > RANK_SPARSE_LIMIT) break;
+                    }
                 }
-                if (i < min_count || items[i - 1].index < skip) {
+                if (found <= RANK_SPARSE_LIMIT) {
                     for (i = skip; i < size; i++) {
-                        YI(DTYPE1) = BN_NAN;
+                        npy_DTYPE1 r = BN_NAN;
+                        if (found && items[ends[found - 1]].index == i) {
+                            r = rank_at_DTYPE0(items, ends[--found], window, min_count);
+                        }
+                        YI(DTYPE1) = r;
                     }
                     continue;
                 }
@@ -803,6 +830,8 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
     return 1;
 }
 /* dtype end */
+
+#undef RANK_SPARSE_LIMIT
 
 #define MOVE_RANK(dtype0, dtype1, limit) \
     Py_ssize_t j; \

@@ -283,6 +283,32 @@ def test_move_rank_only_first_output_qualifies(dtype):
     assert_equal(bn.move_rank(a, window, min_count=2), expected)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("eligible", [1, 32, 33])
+def test_move_rank_sparse_overlap(dtype, eligible):
+    # The first window of the second block needs the full overlap. Exercise
+    # both sides of the cutoff for scanning only eligible endpoints.
+    window = 512
+    a = np.full(3 * window + 1, np.nan, dtype=dtype)[::-1]
+    run = a[window + 1 : 2 * window + eligible]
+    run[:] = np.arange(run.size) % 7
+    run[::31] = np.inf
+    run[::37] = -np.inf
+    actual = bn.move_rank(a, window)
+    expected = bn.slow.move_rank(a, window)
+    assert np.count_nonzero(~np.isnan(actual)) == eligible
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-7)
+
+
+def test_move_rank_isolated_values():
+    window = 512
+    a = np.full(3 * window + 1, np.nan)
+    a[::window] = [np.inf, -0.0, 3, -np.inf]
+    expected = np.full_like(a, np.nan)
+    expected[::window] = 0
+    assert_equal(bn.move_rank(a, window, min_count=1), expected)
+
+
 def test_move_rank_float32_counts():
     # With just two complete windows the scan is used. The doubled rank
     # exceeds the consecutive integer range of float32 in both windows.
