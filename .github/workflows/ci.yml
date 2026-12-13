@@ -1,4 +1,4 @@
-name: Check rolling ranks and sparse windows
+name: Check scarce rolling ranks, dispatch and exact counts
 on:
   push:
     branches: [ci/check-moving-ranks]
@@ -26,8 +26,13 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: false
-      - name: Build all four C extensions with the same compiler and Python
+      - name: Build the candidate, the scan and earlier block algorithms
         run: |
+          patch=$(git rev-parse HEAD^2)
+          test "$(git rev-parse "$patch^")" = "00ff2ff104e75cfaeb5f3225b6c8a88d623af144"
+          test "$(git rev-parse "$patch^{tree}")" = "715fb49bf05669d0a8f4d9bba8e0246327e5372c"
+          git diff --exit-code "$patch" HEAD -- . ':!.github'
+          git diff --exit-code 00ff2ff104e75cfaeb5f3225b6c8a88d623af144 "$patch" -- . ':!bottleneck/src/move_template.c' ':!bottleneck/tests/move_test.py'
           git diff --exit-code e369acbfaeb3bf4c84864a8613f7b1271fb39b74 HEAD -- pyproject.toml setup.py uv.lock
           git diff --exit-code bfaab7e6f050cfb3e19461503b96b904300e24a4 HEAD -- . ':!.github' ':!bottleneck/src/move_template.c' ':!bottleneck/tests/move_test.py'
           git diff --stat bfaab7e6f050cfb3e19461503b96b904300e24a4 HEAD -- bottleneck
@@ -40,6 +45,28 @@ jobs:
           uv pip install --target "$RUNNER_TEMP/before" --no-deps "$RUNNER_TEMP/upstream"
           uv pip install --target "$RUNNER_TEMP/prior" --no-deps "$RUNNER_TEMP/blocks"
           uv pip install --target "$RUNNER_TEMP/previous" --no-deps "$RUNNER_TEMP/sparse"
+      - name: Build the previous revision and an untimed copy that records which algorithm ran
+        run: |
+          mkdir "$RUNNER_TEMP/old-src" "$RUNNER_TEMP/observed-src"
+          git archive 00ff2ff104e75cfaeb5f3225b6c8a88d623af144 | tar -x -C "$RUNNER_TEMP/old-src"
+          git archive HEAD^2 | tar -x -C "$RUNNER_TEMP/observed-src"
+          .venv/bin/python -IB - "$RUNNER_TEMP/observed-src" <<'PY'
+          from pathlib import Path
+          import sys
+
+          file = Path(sys.argv[1]) / "bottleneck/src/move_template.c"
+          source = file.read_text()
+          entry = "if (found <= RANK_SCAN_LIMIT) {"
+          sort = "qsort(items, n, sizeof(*items), rank_compare_DTYPE0);"
+          assert source.count(entry) == source.count(sort) == 1
+          source = source.replace(entry, entry + '\n                    fprintf(stderr, "rank: scan %lld\\n", (long long)found);')
+          source = source.replace(sort, 'fprintf(stderr, "rank: sort\\n");\n            ' + sort)
+          file.write_text("#include <stdio.h>\n" + source)
+          PY
+          uv pip install --target "$RUNNER_TEMP/precise" --no-deps "$RUNNER_TEMP/old-src"
+          uv pip install --target "$RUNNER_TEMP/observed" --no-cache --no-deps "$RUNNER_TEMP/observed-src"
+      - name: Compare 128 and 129 endpoints, strided results and timings with the previous revision
+        run: .venv/bin/python -IB .github/rank_few.py "$RUNNER_TEMP/precise" --audit "$RUNNER_TEMP/observed"
       - name: Check short runs, sparse windows and large single-precision counts
         run: .venv/bin/python -I -B .github/rank_limits.py "$RUNNER_TEMP/before" "$RUNNER_TEMP/prior" "$RUNNER_TEMP/previous"
       - name: Check all expiry, entry, tie and missing patterns
