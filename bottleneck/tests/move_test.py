@@ -284,7 +284,7 @@ def test_move_rank_only_first_output_qualifies(dtype):
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize("eligible", [1, 128, 129])
+@pytest.mark.parametrize("eligible", [1, 32, 33])
 def test_move_rank_sparse_overlap(dtype, eligible):
     # The first window of the second block needs the full overlap. Exercise
     # both sides of the cutoff for scanning only eligible endpoints.

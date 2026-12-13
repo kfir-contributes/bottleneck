@@ -1,4 +1,4 @@
-name: Check scarce rolling ranks, dispatch and exact counts
+name: Check rolling ranks with 32 and 128 eligible endpoints
 on:
   push:
     branches: [ci/check-moving-ranks]
@@ -30,7 +30,7 @@ jobs:
         run: |
           patch=$(git rev-parse HEAD^2)
           test "$(git rev-parse "$patch^")" = "00ff2ff104e75cfaeb5f3225b6c8a88d623af144"
-          test "$(git rev-parse "$patch^{tree}")" = "715fb49bf05669d0a8f4d9bba8e0246327e5372c"
+          test "$(git rev-parse "$patch^{tree}")" = "1205c6635754afd1d3a102091435d25949d5c649"
           git diff --exit-code "$patch" HEAD -- . ':!.github'
           git diff --exit-code 00ff2ff104e75cfaeb5f3225b6c8a88d623af144 "$patch" -- . ':!bottleneck/src/move_template.c' ':!bottleneck/tests/move_test.py'
           git diff --exit-code e369acbfaeb3bf4c84864a8613f7b1271fb39b74 HEAD -- pyproject.toml setup.py uv.lock
@@ -45,10 +45,13 @@ jobs:
           uv pip install --target "$RUNNER_TEMP/before" --no-deps "$RUNNER_TEMP/upstream"
           uv pip install --target "$RUNNER_TEMP/prior" --no-deps "$RUNNER_TEMP/blocks"
           uv pip install --target "$RUNNER_TEMP/previous" --no-deps "$RUNNER_TEMP/sparse"
-      - name: Build the previous revision and an untimed copy that records which algorithm ran
+      - name: Build both earlier versions and an untimed copy that records the algorithm
         run: |
           mkdir "$RUNNER_TEMP/old-src" "$RUNNER_TEMP/observed-src"
           git archive 00ff2ff104e75cfaeb5f3225b6c8a88d623af144 | tar -x -C "$RUNNER_TEMP/old-src"
+          mkdir "$RUNNER_TEMP/trial-src"
+          test "$(git rev-parse HEAD^^2)" = "297158f93ef3b51ef01d5abe7f74ed92686048dc"
+          git archive HEAD^^2 | tar -x -C "$RUNNER_TEMP/trial-src"
           git archive HEAD^2 | tar -x -C "$RUNNER_TEMP/observed-src"
           .venv/bin/python -IB - "$RUNNER_TEMP/observed-src" <<'PY'
           from pathlib import Path
@@ -56,7 +59,7 @@ jobs:
 
           file = Path(sys.argv[1]) / "bottleneck/src/move_template.c"
           source = file.read_text()
-          entry = "if (found <= RANK_SCAN_LIMIT) {"
+          entry = "if (found <= RANK_SPARSE_LIMIT) {"
           sort = "qsort(items, n, sizeof(*items), rank_compare_DTYPE0);"
           assert source.count(entry) == source.count(sort) == 1
           source = source.replace(entry, entry + '\n                    fprintf(stderr, "rank: scan %lld\\n", (long long)found);')
@@ -64,9 +67,10 @@ jobs:
           file.write_text("#include <stdio.h>\n" + source)
           PY
           uv pip install --target "$RUNNER_TEMP/precise" --no-deps "$RUNNER_TEMP/old-src"
+          uv pip install --target "$RUNNER_TEMP/longer" --no-deps "$RUNNER_TEMP/trial-src"
           uv pip install --target "$RUNNER_TEMP/observed" --no-cache --no-deps "$RUNNER_TEMP/observed-src"
-      - name: Compare 128 and 129 endpoints, strided results and timings with the previous revision
-        run: .venv/bin/python -IB .github/rank_few.py "$RUNNER_TEMP/precise" --audit "$RUNNER_TEMP/observed"
+      - name: Check the 32 to 33 boundary, strided results and timings for all three revisions
+        run: .venv/bin/python -IB .github/rank_few.py "$RUNNER_TEMP/precise" --trial "$RUNNER_TEMP/longer" --audit "$RUNNER_TEMP/observed"
       - name: Check short runs, sparse windows and large single-precision counts
         run: .venv/bin/python -I -B .github/rank_limits.py "$RUNNER_TEMP/before" "$RUNNER_TEMP/prior" "$RUNNER_TEMP/previous"
       - name: Check all expiry, entry, tie and missing patterns

@@ -1,7 +1,7 @@
 """Compare the installed extension with the prior block algorithm.
 
-Pass the directory containing the previous installed wheel. Use --audit to
-check an additional instrumented build without including it in timings.
+Pass the prior wheel directory and the 128-endpoint trial directory.
+Use --audit for an instrumented copy, excluded from all timings.
 """
 import argparse
 from functools import partial
@@ -44,7 +44,7 @@ def exact_score(window):
 def boundaries(previous, current, eligible):
     cases = exact = positions = 0
     for width, dtype, n, hole in product(
-        (512, 513, 1025, 4096), (np.float32, np.float64), (0, 1, 2, 7, 64, 127, 128, 129, 130), (0, 1)
+        (512, 513, 1025, 4096), (np.float32, np.float64), (0, 1, 2, 7, 31, 32, 33, 64, 127, 128, 129, 130), (0, 1)
     ):
         data, minimum = overlap(width, n, dtype, hole)
         ends = np.flatnonzero(eligible(data, width, minimum))
@@ -59,22 +59,22 @@ def boundaries(previous, current, eligible):
         positions += data.size
         exact += len(ends)
     print("Overlap:", cases, "inputs,", positions, "outputs,", exact, "sorted-rank comparisons")
-    assert cases == 144 and exact == 9408
+    assert cases == 192 and exact == 10944
 
 
 def appended(previous, current, eligible):
     # Start with a gap that is about to expire. Appending one observation
-    # changes the number of eligible outputs in this block from 128 to 129.
+    # changes the number of eligible outputs in this block from 32 to 33.
     comparisons = 0
     for width, dtype, order in product(
         (512, 1024, 4096), (np.float32, np.float64), ("ties", "sorted", "random", "equal")
     ):
-        array, minimum = overlap(width, 129, dtype, 1, order)
-        stop = 2 * width + 129
+        array, minimum = overlap(width, 33, dtype, 1, order)
+        stop = 2 * width + 33
         a = array[:stop]
         x = current(a[:-1], width, min_count=minimum)
         y = current(a, width, min_count=minimum)
-        assert eligible(a, width, minimum).sum() == 129
+        assert eligible(a, width, minimum).sum() == 33
         np.testing.assert_array_equal(x, y[:-1], strict=True)
         np.testing.assert_array_equal(y, previous(a, width, min_count=minimum), strict=True)
         comparisons += 1
@@ -102,25 +102,28 @@ def blocks(previous, current):
             np.testing.assert_array_equal(x, y, strict=True)
             cases += 1
             elements += x.size
-            sparse += 0 < np.count_nonzero(~np.isnan(x)) <= 128
+            sparse += 0 < np.count_nonzero(~np.isnan(x)) <= 32
     assert sparse
     print("Strides and gaps:", cases, "arrays,", elements, "matching outputs")
 
 
-def timings(previous, current, eligible, timed):
-    print("name length window minimum outputs prior_ms trial_ms")
+def timings(previous, trial, current, eligible, timed):
+    print("name length window minimum outputs prior_ms trial_ms revised_ms")
     for order, width, n in product(
-        ("random", "ties", "sorted", "equal"), (512, 4096, 32768), (1, 8, 32, 64, 127, 128, 129)
+        ("random", "ties", "sorted", "equal"), (512, 1025, 4096, 8191, 32768),
+        (1, 8, 16, 24, 31, 32, 33, 48, 64, 127, 128, 129),
     ):
         a, minimum = overlap(width, n, np.float64, 0, order)
         assert eligible(a, width, minimum).sum() == n
-        calls = [partial(f, a, width, min_count=minimum) for f in (previous, current)]
-        np.testing.assert_array_equal(calls[0](), calls[1](), strict=True)
+        calls = [partial(f, a, width, min_count=minimum) for f in (previous, trial, current)]
+        baseline = calls[0]()
+        for call in calls[1:]:
+            np.testing.assert_array_equal(baseline, call(), strict=True)
         print(order, a.size, width, minimum, n, *(f"{v:.6f}" for v in timed(calls)))
 
     width = 4096
     base = np.random.default_rng(466).random(32768)
-    for gap in (0, 1, 4096, 4097, 4104, 4160, 4224, 4225, 8192, 2, 100):
+    for gap in (0, 1, 4096, 4097, 4104, 4127, 4128, 4129, 4160, 4224, 4225, 8192, 2, 100):
         a = base.copy()
         minimum = width
         if gap == 100:
@@ -132,14 +135,16 @@ def timings(previous, current, eligible, timed):
             if gap == 2:
                 minimum //= 2
         n = int(eligible(a, width, minimum).sum())
-        calls = [partial(f, a, width, min_count=minimum) for f in (previous, current)]
-        np.testing.assert_array_equal(calls[0](), calls[1](), strict=True)
+        calls = [partial(f, a, width, min_count=minimum) for f in (previous, trial, current)]
+        baseline = calls[0]()
+        for call in calls[1:]:
+            np.testing.assert_array_equal(baseline, call(), strict=True)
         print(f"step_{gap}", len(a), width, minimum, n, *(f"{v:.6f}" for v in timed(calls)))
 
 
 def trace(directory, load_native):
     instrumented = load_native(directory, "traced")
-    for n in (0, 1, 7, 127, 128, 129):
+    for n in (0, 1, 7, 31, 32, 33, 128, 129):
         a, minimum = overlap(512, n, np.float64, 0)
         instrumented(a, 512, min_count=minimum)
     gaps = np.arange(32768, dtype=np.float64)
@@ -156,9 +161,9 @@ def audit(directory):
     output = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=40)
     lines = [s for s in output.stderr.splitlines() if s.startswith("rank:")]
     expected = []
-    for n in (0, 1, 7, 127, 128, 129):
+    for n in (0, 1, 7, 31, 32, 33, 128, 129):
         expected.append("rank: scan 0")
-        expected.append(f"rank: scan {n}" if n <= 128 else "rank: sort")
+        expected.append(f"rank: scan {n}" if n <= 32 else "rank: sort")
     # An initial block and six overlapping ones each have one full window.
     print("Dispatch:", lines)
     assert lines[:len(expected)] == expected, lines
@@ -169,6 +174,7 @@ def audit(directory):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("prior", type=Path)
+    cli.add_argument("--trial", type=Path)
     cli.add_argument("--audit", type=Path)
     cli.add_argument("--trace", action="store_true", help=argparse.SUPPRESS)
     args = cli.parse_args()
@@ -183,13 +189,16 @@ def main():
     import bottleneck as bn
 
     previous = load_native(args.prior, "previous")
-    assert previous is not bn.move_rank
+    if args.trial is None:
+        cli.error("--trial is required for comparing the two scan limits")
+    trial = load_native(args.trial, "longer")
+    assert previous is not bn.move_rank and trial not in (previous, bn.move_rank)
     if args.audit:
         audit(args.audit)
     boundaries(previous, bn.move_rank, eligible)
     appended(previous, bn.move_rank, eligible)
     blocks(previous, bn.move_rank)
-    timings(previous, bn.move_rank, eligible, timed)
+    timings(previous, trial, bn.move_rank, eligible, timed)
 
 
 if __name__ == "__main__":

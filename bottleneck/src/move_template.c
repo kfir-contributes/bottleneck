@@ -642,7 +642,8 @@ MOVE_MAIN(move_median, 0)
 
 /* move_rank-------------------------------------------------------------- */
 
-#define RANK_SCAN_LIMIT 128
+/* Bound the work of scanning even when values are already sorted. */
+#define RANK_SPARSE_LIMIT 32
 
 /* Fenwick tree of frequencies in the current window. Rank zero denotes a
  * missing value. The remaining ranks are one-based and ties share a rank. */
@@ -742,7 +743,7 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
     double scale = PyTypeNum_ISINTEGER(NPY_DTYPE0) ? 0.5 / (window - 1) : 0;
 
     /* Keep the scan for short runs and if scratch space is unavailable. */
-    if (LENGTH - min_count < RANK_SCAN_LIMIT) return 0;
+    if (LENGTH - min_count < 128) return 0;
     if (capacity > (size_t)LENGTH) capacity = LENGTH;
     if (capacity > (SIZE_MAX - sizeof(*tree)) / stride) return 0;
     /* One allocation per call. The index field in each item ensures the
@@ -773,18 +774,18 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
                     ranks[i] = 0;
                 }
             }
-            /* In arrival order, a result exists iff the nearest min_count
-             * observations fit. Collect the ends backwards in the unused
-             * tree workspace. A few ranks do not justify sorting a block. */
+            /* Before sorting, the nearest min_count observations must fit
+             * in one window. Save qualifying ends in reverse order in the
+             * idle tree buffer until sorting becomes worthwhile. */
             if (n < size) {
                 npy_intp *ends = tree, found = 0;
                 for (i = n; i >= min_count && items[i - 1].index >= skip; i--) {
                     if (items[i - 1].index - items[i - min_count].index < window) {
                         ends[found++] = i - 1;
-                        if (found > RANK_SCAN_LIMIT) break;
+                        if (found > RANK_SPARSE_LIMIT) break;
                     }
                 }
-                if (found <= RANK_SCAN_LIMIT) {
+                if (found <= RANK_SPARSE_LIMIT) {
                     for (i = skip; i < size; i++) {
                         npy_DTYPE1 r = BN_NAN;
                         if (found && items[ends[found - 1]].index == i) {
@@ -830,7 +831,7 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
 }
 /* dtype end */
 
-#undef RANK_SCAN_LIMIT
+#undef RANK_SPARSE_LIMIT
 
 #define MOVE_RANK(dtype0, dtype1, limit) \
     Py_ssize_t j; \
