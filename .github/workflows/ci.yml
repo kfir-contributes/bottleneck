@@ -26,20 +26,22 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: false
-      - name: Build both C extensions with the same compiler and Python
+      - name: Build all four C extensions with the same compiler and Python
         run: |
           git diff --exit-code e369acbfaeb3bf4c84864a8613f7b1271fb39b74 HEAD -- pyproject.toml setup.py uv.lock
           git diff --exit-code bfaab7e6f050cfb3e19461503b96b904300e24a4 HEAD -- . ':!.github' ':!bottleneck/src/move_template.c' ':!bottleneck/tests/move_test.py'
           git diff --stat bfaab7e6f050cfb3e19461503b96b904300e24a4 HEAD -- bottleneck
-          mkdir "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/blocks"
+          mkdir "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/blocks" "$RUNNER_TEMP/sparse"
+          git archive 83525909d6e4233044c7f4242e32fe97593d07e4 | tar -x -C "$RUNNER_TEMP/sparse"
           git archive bfaab7e6f050cfb3e19461503b96b904300e24a4 | tar -x -C "$RUNNER_TEMP/blocks"
           git archive e369acbfaeb3bf4c84864a8613f7b1271fb39b74 | tar -x -C "$RUNNER_TEMP/upstream"
           uv sync --frozen --no-editable --group test
           uv pip install pandas==3.1.2
           uv pip install --target "$RUNNER_TEMP/before" --no-deps "$RUNNER_TEMP/upstream"
           uv pip install --target "$RUNNER_TEMP/prior" --no-deps "$RUNNER_TEMP/blocks"
+          uv pip install --target "$RUNNER_TEMP/previous" --no-deps "$RUNNER_TEMP/sparse"
       - name: Check short runs, sparse windows and large single-precision counts
-        run: .venv/bin/python -I -B .github/rank_limits.py "$RUNNER_TEMP/before" "$RUNNER_TEMP/prior"
+        run: .venv/bin/python -I -B .github/rank_limits.py "$RUNNER_TEMP/before" "$RUNNER_TEMP/prior" "$RUNNER_TEMP/previous"
       - name: Check all expiry, entry, tie and missing patterns
         run: .venv/bin/python -I -B .github/rank_windows.py
       - name: Exercise all six ASV cases

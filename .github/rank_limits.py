@@ -1,12 +1,13 @@
 """Find where the block algorithm pays off, including its short-run cutoff.
 
-Compare three installed extensions in the same Python process. The caller
-provides separate directories for the original scan and the initial block
-algorithm. The current installation includes the eligibility check.
+Compare installed extensions in the same Python process. The caller supplies
+the original scan, the first block implementation and the version with
+the eligibility check. The current installation also fixes wide counts.
 """
 
 import importlib.util
 import sys
+from fractions import Fraction
 from functools import partial
 from itertools import product
 from pathlib import Path
@@ -164,16 +165,86 @@ def wide_float32(original, revision):
     np.testing.assert_array_equal(after, expected, strict=True)
 
 
+def average_ranks(width, tail, gap):
+    """Count the leading zeroes analytically, then rank only the small tail."""
+    result = np.full_like(tail, np.nan)
+    for i, x in enumerate(tail):
+        # With the default minimum any missing observation disqualifies
+        # the output. The optional leading gap expires after one step.
+        if (gap and i == 0) or np.isnan(tail[: i + 1]).any():
+            continue
+        zeros = width - 1 - i
+        first = np.count_nonzero(tail[:i] < x) + (zeros if x > 0 else 0)
+        ties = np.count_nonzero(tail[:i] == x) + (zeros if x == 0 else 0)
+        last = first + ties
+        average = Fraction(first + last, 2)
+        result[i] = float(2 * average / (width - 1) - 1)
+    return result
+
+
+def precision_checks(original, previous, revised):
+    """Appending values cannot change the ranks of a shared prefix."""
+    rng = np.random.default_rng(466)
+    for width, gap, start in (
+        (2**23 + 2, False, [1, 1, 0, -1]),
+        (2**24 + 1, True, [0, 1, -1, 0]),
+        (2**24 + 2, False, [0, 1, -1, 0]),
+    ):
+        data = np.zeros(width + 128, dtype=np.float32)
+        if gap:
+            data[0] = np.nan
+        tail = data[width - 1 :]
+        tail[:] = rng.integers(-4, 5, size=tail.size)
+        tail[:4] = start
+        tail[[23, 57, 126]] = [-np.inf, np.inf, np.nan]
+        expected = average_ranks(width, tail, gap)
+
+        # Four possible outputs select the scan. Appending 125 values
+        # reaches the block threshold but leaves those windows unchanged.
+        short = data[: width + 3]
+        parent = original(short, width)[-4:].copy()
+        scan = previous(short, width)[-4:].copy()
+        blocks = previous(data, width)[-129:].copy()
+        fixed_scan = revised(short, width)[-4:].copy()
+        fixed_blocks = revised(data, width)[-129:].copy()
+        print(
+            "precision width",
+            width,
+            "gap",
+            gap,
+            "parent",
+            parent.tolist(),
+            "previous blocks",
+            blocks[:4].tolist(),
+            "revised",
+            fixed_blocks[:4].tolist(),
+            flush=True,
+        )
+        np.testing.assert_array_equal(scan, parent, strict=True)
+        assert not np.array_equal(scan, blocks[:4], equal_nan=True)
+        np.testing.assert_array_equal(fixed_scan, expected[:4], strict=True)
+        np.testing.assert_array_equal(fixed_blocks, expected, strict=True)
+        if width == 2**23 + 2:
+            assert parent[0] > 1 and blocks[1] != expected[1]
+        elif gap:
+            assert np.isfinite(parent[0]) and np.isnan(expected[0])
+        else:
+            assert np.isnan(parent[0]) and blocks[0] != 0 and expected[0] == 0
+    print("Verified 387 block and 12 scan outputs against exact average ranks.")
+
+
 def main():
     import bottleneck as bn
 
     parent = load_native(sys.argv[1], "scan")
     prior = load_native(sys.argv[2], "blocks")
-    assert len({parent, prior, bn.move_rank}) == 3
+    previous = load_native(sys.argv[3], "previous")
+    assert len({parent, prior, previous, bn.move_rank}) == 4
     print("revision", sys.modules["bottleneck.move"].__file__)
     rule_tests()
     check_native((parent, prior, bn.move_rank))
     wide_float32(parent, bn.move_rank)
+    precision_checks(parent, previous, bn.move_rank)
 
 
 if __name__ == "__main__":
