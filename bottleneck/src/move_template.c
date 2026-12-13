@@ -1,5 +1,6 @@
 // Copyright 2010-2019 Keith Goodman
 // Copyright 2019 Bottleneck Developers
+#include <float.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -677,6 +678,20 @@ rank_compare_DTYPE0(const void *left, const void *right)
     return (a > b) - (a < b);
 }
 
+/* The scan rounds the fraction before mapping it to [-1, 1]. Once
+ * float32 cannot represent every half-rank, center the integer numerator
+ * first so that even a one-observation imbalance survives the division. */
+static inline npy_DTYPE1
+rank_normalize_DTYPE0(npy_int64 twice, npy_int64 count)
+{
+    npy_DTYPE1 r;
+    if (NPY_DTYPE1 == NPY_float32 && count > (1 << (FLT_MANT_DIG - 1))) {
+        return (twice - count) / (double)count;
+    }
+    r = 0.5 * twice / count;
+    return 2.0 * (r - 0.5);
+}
+
 /* The tree holds earlier, non-missing values in this window. The sum of
  * the strict and inclusive prefix counts is twice the zero-based average
  * rank of the new observation, including ties. */
@@ -685,20 +700,13 @@ rank_score_DTYPE0(const npy_intp *tree, npy_intp rank, npy_intp count,
                   int min_count, double scale)
 {
     npy_intp twice;
-    npy_DTYPE1 r;
     if (!rank || count + 1 < min_count) return BN_NAN;
     if (count == 0) return 0;
     twice = rank_prefix(tree, rank - 1) + rank_prefix(tree, rank);
 
-    /* Match the scan's rounding, including its reciprocal for integers
-     * once the first complete window has passed. */
-    if (scale) {
-        r = scale * twice;
-    } else {
-        r = 0.5 * twice;
-        r = r / (double)count;
-    }
-    return 2.0 * (r - 0.5);
+    /* Integer scans use a reciprocal after the first complete window. */
+    if (scale) return 2.0 * (scale * twice - 0.5);
+    return rank_normalize_DTYPE0(twice, count);
 }
 
 /* Sort overlapping blocks rather than the entire axis. Each block after
@@ -799,7 +807,8 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
 #define MOVE_RANK(dtype0, dtype1, limit) \
     Py_ssize_t j; \
     npy_##dtype0 ai, aj; \
-    npy_##dtype1 g, e, n, r; \
+    npy_int64 g, e, n; \
+    npy_##dtype1 r; \
     ai = AI(dtype0); \
     if (ai == ai) { \
         g = 0; \
@@ -822,9 +831,7 @@ rank_blocks_DTYPE0(iter2 it, int window, int min_count)
         } else if (n == 1) { \
             r = 0.0; \
         } else { \
-            r = 0.5 * (g + e - 1.0); \
-            r = r / (n - 1.0); \
-            r = 2.0 * (r - 0.5); \
+            r = rank_normalize_##dtype0(g + e - 1, n - 1); \
         } \
     } else { \
         r = BN_NAN; \

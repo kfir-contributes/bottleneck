@@ -281,3 +281,13 @@ def test_move_rank_only_first_output_qualifies(dtype):
     expected = np.full_like(a, np.nan)
     expected[2 * window] = 0
     assert_equal(bn.move_rank(a, window, min_count=2), expected)
+
+
+def test_move_rank_float32_counts():
+    # With just two complete windows the scan is used. The doubled rank
+    # exceeds the consecutive integer range of float32 in both windows.
+    window = 2**23 + 2
+    a = np.zeros(window + 1, dtype=np.float32)
+    a[-2:] = 1
+    expected = np.array([1, (window - 2) / (window - 1)], dtype=np.float32)
+    assert_equal(bn.move_rank(a, window)[-2:], expected)
